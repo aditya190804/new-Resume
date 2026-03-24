@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Order-to-Cash Context Graph</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/vis-network.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/dist/vis-network.min.css">
+<style>
+  :root {
+    --bg: #f8f7f4;
+    --bg2: #ffffff;
+    --bg3: #f1efe8;
+    --border: #e2e0d8;
+    --text: #1a1a18;
+    --text2: #5f5e5a;
+    --text3: #888780;
+    --blue: #185fa5;
+    --blue-light: #e6f1fb;
+    --teal: #0f6e56;
+    --teal-light: #e1f5ee;
+    --amber: #854f0b;
+    --amber-light: #faeeda;
+    --coral: #993c1d;
+    --coral-light: #faece7;
+    --purple: #534ab7;
+    --purple-light: #eeedfe;
+    --green: #3b6d11;
+    --green-light: #eaf3de;
+    --radius: 10px;
+    --shadow: 0 1px 4px rgba(0,0,0,0.08);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* ── Header ── */
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 20px;
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  header .logo {
+    font-weight: 600;
+    font-size: 15px;
+    color: var(--text);
+  }
+  header .sep { color: var(--border); font-size: 18px; }
+  header .title { color: var(--text2); font-size: 14px; }
+  header .stats {
+    margin-left: auto;
+    display: flex;
+    gap: 16px;
+  }
+  .stat-badge {
+    font-size: 12px;
+    padding: 3px 10px;
+    border-radius: 20px;
+    font-weight: 500;
+  }
+  .stat-badge.blue { background: var(--blue-light); color: var(--blue); }
+  .stat-badge.teal { background: var(--teal-light); color: var(--teal); }
+  .stat-badge.amber { background: var(--amber-light); color: var(--amber); }
+  .stat-badge.coral { background: var(--coral-light); color: var(--coral); }
+
+  /* ── Main layout ── */
+  .main {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+    gap: 0;
+  }
+
+  /* ── Graph panel ── */
+  .graph-panel {
+    flex: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .graph-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+  .graph-toolbar .label { font-size: 12px; color: var(--text2); margin-right: 4px; }
+  .btn {
+    font-size: 12px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg2);
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.1s;
+  }
+  .btn:hover { background: var(--bg3); }
+  .btn.active { background: var(--blue-light); color: var(--blue); border-color: #b5d4f4; }
+  .filter-group { display: flex; gap: 4px; }
+
+  #graph-container {
+    flex: 1;
+    background: var(--bg);
+    position: relative;
+  }
+  #graph-vis {
+    width: 100%;
+    height: 100%;
+  }
+
+  /* ── Node inspector ── */
+  #inspector {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    width: 280px;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    display: none;
+    z-index: 10;
+    max-height: calc(100% - 24px);
+    overflow-y: auto;
+  }
+  #inspector.visible { display: block; }
+  #inspector .insp-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    background: var(--bg2);
+    z-index: 1;
+  }
+  #inspector .insp-type {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 2px 8px;
+    border-radius: 20px;
+  }
+  #inspector .insp-close {
+    background: none;
+    border: none;
+    cursor: pointer;
+    color: var(--text3);
+    font-size: 16px;
+    padding: 0;
+    line-height: 1;
+  }
+  #inspector .insp-body { padding: 12px 14px; }
+  #inspector .insp-title {
+    font-weight: 600;
+    font-size: 14px;
+    margin-bottom: 10px;
+    word-break: break-all;
+  }
+  .meta-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 6px;
+    align-items: flex-start;
+  }
+  .meta-key {
+    font-size: 11px;
+    color: var(--text3);
+    min-width: 110px;
+    flex-shrink: 0;
+    padding-top: 1px;
+  }
+  .meta-val {
+    font-size: 12px;
+    color: var(--text);
+    word-break: break-all;
+  }
+  .meta-val.good { color: var(--teal); font-weight: 500; }
+  .meta-val.warn { color: var(--amber); font-weight: 500; }
+  .meta-val.bad  { color: var(--coral); font-weight: 500; }
+  .insp-actions {
+    margin-top: 12px;
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .insp-actions .btn {
+    font-size: 11px;
+    padding: 4px 10px;
+  }
+
+  /* ── Legend ── */
+  #legend {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    font-size: 11px;
+    z-index: 10;
+  }
+  .legend-title { font-weight: 600; margin-bottom: 8px; color: var(--text2); }
+  .legend-item { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .legend-dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  /* ── Right panel (chat) ── */
+  .chat-panel {
+    width: 380px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+    background: var(--bg2);
+  }
+  .chat-header {
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .chat-header h2 { font-size: 14px; font-weight: 600; }
+  .chat-header p { font-size: 12px; color: var(--text3); margin-top: 2px; }
+
+  .chat-messages {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .msg {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .msg.user { align-items: flex-end; }
+  .msg.assistant { align-items: flex-start; }
+  .msg-bubble {
+    max-width: 90%;
+    padding: 9px 13px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .msg.user .msg-bubble {
+    background: var(--blue);
+    color: white;
+    border-bottom-right-radius: 4px;
+  }
+  .msg.assistant .msg-bubble {
+    background: var(--bg3);
+    color: var(--text);
+    border-bottom-left-radius: 4px;
+    border: 1px solid var(--border);
+  }
+  .msg-meta { font-size: 10px; color: var(--text3); padding: 0 4px; }
+
+  /* SQL block inside message */
+  .msg-sql {
+    margin-top: 6px;
+    background: #1a1a18;
+    color: #c2c0b6;
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 11px;
+    font-family: monospace;
+    white-space: pre-wrap;
+    overflow-x: auto;
+    max-width: 90%;
+  }
+  .msg-table-wrap {
+    max-width: 95%;
+    overflow-x: auto;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    margin-top: 4px;
+  }
+  .msg-table {
+    border-collapse: collapse;
+    font-size: 11px;
+    min-width: 100%;
+  }
+  .msg-table th {
+    background: var(--bg3);
+    padding: 5px 8px;
+    text-align: left;
+    font-weight: 600;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .msg-table td {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .msg-table tr:last-child td { border-bottom: none; }
+
+  /* Thinking / loading */
+  .msg-thinking .msg-bubble {
+    color: var(--text3);
+    font-style: italic;
+  }
+  .dots span {
+    animation: blink 1.2s infinite;
+    animation-fill-mode: both;
+  }
+  .dots span:nth-child(2) { animation-delay: 0.2s; }
+  .dots span:nth-child(3) { animation-delay: 0.4s; }
+  @keyframes blink { 0%,80%,100%{opacity:0} 40%{opacity:1} }
+
+  /* Chat input */
+  .chat-input-area {
+    padding: 12px;
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .api-key-row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+    align-items: center;
+  }
+  .api-key-row label { font-size: 11px; color: var(--text3); white-space: nowrap; }
+  .api-key-row input {
+    flex: 1;
+    font-size: 11px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: monospace;
+  }
+  .chat-input-row {
+    display: flex;
+    gap: 6px;
+  }
+  #chat-input {
+    flex: 1;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    resize: none;
+    min-height: 38px;
+    max-height: 100px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  #chat-input:focus { border-color: #85b7eb; }
+  #send-btn {
+    padding: 8px 16px;
+    background: var(--blue);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background 0.15s;
+    flex-shrink: 0;
+    align-self: flex-end;
+  }
+  #send-btn:hover { background: #0c447c; }
+  #send-btn:disabled { background: var(--border); color: var(--text3); cursor: default; }
+
+  /* Suggested questions */
+  .suggestions {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+  .suggestion {
+    font-size: 11px;
+    color: var(--blue);
+    background: var(--blue-light);
+    border: none;
+    border-radius: 6px;
+    padding: 5px 10px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.1s;
+  }
+  .suggestion:hover { background: #b5d4f4; }
+
+  /* Status bar */
+  .status-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    font-size: 11px;
+    color: var(--text3);
+    border-top: 1px solid var(--border);
+    background: var(--bg3);
+    flex-shrink: 0;
+  }
+  .status-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--teal);
+  }
+  .status-dot.error { background: var(--coral); }
+
+  /* Highlighted nodes */
+  .highlight-badge {
+    font-size: 10px;
+    background: var(--amber-light);
+    color: var(--amber);
+    padding: 1px 7px;
+    border-radius: 20px;
+    font-weight: 500;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <span class="logo">⬡ O2C Graph</span>
+  <span class="sep">|</span>
+  <span class="title">Order to Cash — Context Explorer</span>
+  <div class="stats">
+    <span class="stat-badge blue" id="stat-nodes">— nodes</span>
+    <span class="stat-badge teal" id="stat-edges">— edges</span>
+    <span class="stat-badge amber" id="stat-orders">— orders</span>
+    <span class="stat-badge coral" id="stat-billings">— billings</span>
+  </div>
+</header>
+
+<div class="main">
+
+  <!-- Graph Panel -->
+  <div class="graph-panel">
+    <div class="graph-toolbar">
+      <span class="label">Filter:</span>
+      <div class="filter-group" id="type-filters">
+        <button class="btn active" data-type="all" onclick="filterType('all')">All</button>
+        <button class="btn" data-type="customer" onclick="filterType('customer')">Customers</button>
+        <button class="btn" data-type="sales_order" onclick="filterType('sales_order')">Orders</button>
+        <button class="btn" data-type="delivery" onclick="filterType('delivery')">Deliveries</button>
+        <button class="btn" data-type="billing" onclick="filterType('billing')">Billings</button>
+        <button class="btn" data-type="journal" onclick="filterType('journal')">Journals</button>
+        <button class="btn" data-type="payment" onclick="filterType('payment')">Payments</button>
+      </div>
+      <span style="flex:1"></span>
+      <button class="btn" onclick="resetGraph()">↺ Reset</button>
+      <button class="btn" onclick="fitGraph()">⊞ Fit</button>
+    </div>
+
+    <div id="graph-container">
+      <div id="graph-vis"></div>
+
+      <!-- Node Inspector -->
+      <div id="inspector">
+        <div class="insp-header">
+          <span class="insp-type" id="insp-type-badge">—</span>
+          <button class="insp-close" onclick="closeInspector()">✕</button>
+        </div>
+        <div class="insp-body">
+          <div class="insp-title" id="insp-title">—</div>
+          <div id="insp-meta"></div>
+          <div class="insp-actions" id="insp-actions"></div>
+        </div>
+      </div>
+
+      <!-- Legend -->
+      <div id="legend">
+        <div class="legend-title">Node types</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#3B8BD4"></div>Customer</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#1D9E75"></div>Sales Order</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#EF9F27"></div>Delivery</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#D85A30"></div>Billing</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#7F77DD"></div>Journal Entry</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#639922"></div>Payment</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#888780"></div>Product</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chat Panel -->
+  <div class="chat-panel">
+    <div class="chat-header">
+      <h2>Chat with Graph</h2>
+      <p>Ask questions about your Order-to-Cash data</p>
+    </div>
+
+    <div class="chat-messages" id="chat-messages">
+      <div class="msg assistant">
+        <div class="msg-bubble">
+          Hi! I can help you analyze the <strong>Order-to-Cash</strong> process.<br><br>
+          I can answer questions about sales orders, deliveries, billing documents, journal entries, and payments — and highlight related nodes in the graph.
+        </div>
+      </div>
+      <div class="suggestions" id="suggestions">
+        <button class="suggestion" onclick="askSuggestion(this)">Which products appear in the most billing documents?</button>
+        <button class="suggestion" onclick="askSuggestion(this)">Show sales orders that were delivered but not billed</button>
+        <button class="suggestion" onclick="askSuggestion(this)">Trace the full flow for billing document 91150175</button>
+        <button class="suggestion" onclick="askSuggestion(this)">Which customers have the highest total billing amount?</button>
+        <button class="suggestion" onclick="askSuggestion(this)">Find cancelled billing documents</button>
+      </div>
+    </div>
+
+    <div class="status-bar">
+      <div class="status-dot" id="status-dot"></div>
+      <span id="status-text">Ready</span>
+    </div>
+
+    <div class="chat-input-area">
+      <div class="api-key-row">
+        <label>Anthropic API Key:</label>
+        <input type="password" id="api-key" placeholder="sk-ant-..." oninput="saveKey(this.value)">
+      </div>
+      <div class="chat-input-row">
+        <textarea id="chat-input" placeholder="Ask about orders, deliveries, billings…"
+          onkeydown="handleKey(event)" rows="1"></textarea>
+        <button id="send-btn" onclick="sendMessage()">Send</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ─────────────────────────────────────────────────
+//  Config & State
+// ─────────────────────────────────────────────────
+const API_BASE = '';  // same origin
+let network = null;
+let allNodes = [], allEdges = [];
+let currentFilter = 'all';
+let highlightedNodes = new Set();
+let isLoading = false;
+
+const TYPE_LABELS = {
+  customer: 'Customer',
+  sales_order: 'Sales Order',
+  delivery: 'Delivery',
+  billing: 'Billing',
+  journal: 'Journal Entry',
+  payment: 'Payment',
+  product: 'Product',
+  plant: 'Plant',
+};
+
+const TYPE_BADGE_COLORS = {
+  customer:    { bg: '#e6f1fb', color: '#185fa5' },
+  sales_order: { bg: '#e1f5ee', color: '#0f6e56' },
+  delivery:    { bg: '#faeeda', color: '#854f0b' },
+  billing:     { bg: '#faece7', color: '#993c1d' },
+  journal:     { bg: '#eeedfe', color: '#534ab7' },
+  payment:     { bg: '#eaf3de', color: '#3b6d11' },
+  product:     { bg: '#f1efe8', color: '#5f5e5a' },
+  plant:       { bg: '#f1efe8', color: '#888780' },
+};
+
+// ─────────────────────────────────────────────────
+//  Graph Init
+// ─────────────────────────────────────────────────
+async function initGraph() {
+  setStatus('Loading graph data…');
+  try {
+    const res = await fetch(`${API_BASE}/api/graph`);
+    const data = await res.json();
+    allNodes = data.nodes;
+    allEdges = data.edges;
+    renderGraph(allNodes, allEdges);
+    updateStats(allNodes, allEdges);
+    setStatus(`Graph loaded — ${allNodes.length} nodes, ${allEdges.length} edges`);
+  } catch (e) {
+    setStatus('Failed to load graph: ' + e.message, true);
+  }
+}
+
+function renderGraph(nodes, edges) {
+  const container = document.getElementById('graph-vis');
+
+  const visNodes = new vis.DataSet(nodes.map(n => ({
+    id: n.id,
+    label: n.label,
+    color: {
+      background: n.color + '33',
+      border: n.color,
+      highlight: { background: n.color + '66', border: n.color },
+      hover: { background: n.color + '55', border: n.color }
+    },
+    font: { size: 11, color: '#2c2c2a' },
+    shape: n.shape || 'dot',
+    size: getNodeSize(n),
+    borderWidth: 1.5,
+    title: buildTooltip(n),
+    _type: n.type,
+    _meta: n.metadata,
+  })));
+
+  const visEdges = new vis.DataSet(edges.map((e, i) => ({
+    id: i,
+    from: e.from,
+    to: e.to,
+    label: e.label,
+    font: { size: 9, color: '#888780', align: 'middle' },
+    color: { color: '#d3d1c7', highlight: '#378add', hover: '#378add' },
+    arrows: { to: { enabled: true, scaleFactor: 0.6 } },
+    smooth: { type: 'dynamic' },
+    width: 1,
+  })));
+
+  const options = {
+    physics: {
+      enabled: true,
+      barnesHut: {
+        gravitationalConstant: -8000,
+        centralGravity: 0.3,
+        springLength: 120,
+        springConstant: 0.04,
+        damping: 0.09,
+      },
+      stabilization: { iterations: 300, updateInterval: 50 },
+    },
+    interaction: {
+      hover: true,
+      tooltipDelay: 200,
+      hideEdgesOnDrag: true,
+      navigationButtons: false,
+      zoomView: true,
+    },
+    layout: { improvedLayout: false },
+  };
+
+  if (network) network.destroy();
+  network = new vis.Network(container, { nodes: visNodes, edges: visEdges }, options);
+
+  network.on('click', params => {
+    if (params.nodes.length > 0) {
+      const nodeId = params.nodes[0];
+      const node = visNodes.get(nodeId);
+      showInspector(nodeId, node._type, node._meta, node.label);
+    } else {
+      closeInspector();
+    }
+  });
+
+  network.on('stabilizationIterationsDone', () => {
+    network.setOptions({ physics: { enabled: false } });
+    setStatus(`Graph ready — ${nodes.length} nodes, ${edges.length} edges`);
+  });
+}
+
+function getNodeSize(node) {
+  const sizes = {
+    customer: 18,
+    sales_order: 14,
+    delivery: 12,
+    billing: 12,
+    journal: 10,
+    payment: 10,
+    product: 9,
+    plant: 9,
+  };
+  return sizes[node.type] || 10;
+}
+
+function buildTooltip(n) {
+  const m = n.metadata;
+  let tip = `<div style="font-size:12px;max-width:200px;padding:4px">`;
+  tip += `<strong>${n.label}</strong><br>`;
+  tip += `<em style="color:#888">${TYPE_LABELS[n.type] || n.type}</em><br>`;
+  if (m.totalNetAmount) tip += `Amount: ${m.totalNetAmount}<br>`;
+  if (m.creationDate) tip += `Created: ${m.creationDate.substring(0,10)}<br>`;
+  tip += `</div>`;
+  return tip;
+}
+
+function updateStats(nodes, edges) {
+  const orders = nodes.filter(n => n.type === 'sales_order').length;
+  const billings = nodes.filter(n => n.type === 'billing').length;
+  document.getElementById('stat-nodes').textContent = `${nodes.length} nodes`;
+  document.getElementById('stat-edges').textContent = `${edges.length} edges`;
+  document.getElementById('stat-orders').textContent = `${orders} orders`;
+  document.getElementById('stat-billings').textContent = `${billings} billings`;
+}
+
+// ─────────────────────────────────────────────────
+//  Node Inspector
+// ─────────────────────────────────────────────────
+function showInspector(nodeId, type, meta, label) {
+  const insp = document.getElementById('inspector');
+  const badge = document.getElementById('insp-type-badge');
+  const title = document.getElementById('insp-title');
+  const metaDiv = document.getElementById('insp-meta');
+  const actionsDiv = document.getElementById('insp-actions');
+
+  const bc = TYPE_BADGE_COLORS[type] || { bg: '#f1efe8', color: '#5f5e5a' };
+  badge.textContent = TYPE_LABELS[type] || type;
+  badge.style.background = bc.bg;
+  badge.style.color = bc.color;
+
+  title.textContent = label;
+
+  // Build meta rows
+  const skip = ['_type', '_meta'];
+  const priorityKeys = ['salesOrder','deliveryDocument','billingDocument','accountingDocument',
+    'businessPartner','product','soldToParty','totalNetAmount','creationDate',
+    'overallDeliveryStatus','overallOrdReltdBillgStatus','billingDocumentIsCancelled',
+    'amountInCompanyCodeCurrency','clearingDate','postingDate','referenceDocument'];
+  const allKeys = Object.keys(meta).filter(k => !skip.includes(k) && meta[k] != null && meta[k] !== '');
+  const sortedKeys = [...priorityKeys.filter(k => allKeys.includes(k)),
+                      ...allKeys.filter(k => !priorityKeys.includes(k))];
+
+  let html = '';
+  for (const k of sortedKeys.slice(0, 15)) {
+    let val = meta[k];
+    let cls = '';
+    if (k.includes('Status') || k.includes('status')) {
+      if (val === 'C') { val = '✓ Complete'; cls = 'good'; }
+      else if (val === 'A') { val = '○ Not started'; cls = 'warn'; }
+      else if (val === 'B') { val = '◐ Partial'; cls = 'warn'; }
+    }
+    if (k === 'billingDocumentIsCancelled' && val === 'True') { cls = 'bad'; val = '✗ Cancelled'; }
+    if (k === 'billingDocumentIsCancelled' && val === 'False') { cls = 'good'; val = '✓ Active'; }
+    const displayKey = k.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase());
+    html += `<div class="meta-row">
+      <span class="meta-key">${displayKey}</span>
+      <span class="meta-val ${cls}">${val}</span>
+    </div>`;
+  }
+  if (sortedKeys.length > 15) {
+    html += `<div class="meta-row"><span class="meta-key" style="color:#aaa;font-style:italic">…${sortedKeys.length - 15} more fields</span></div>`;
+  }
+  metaDiv.innerHTML = html;
+
+  // Actions
+  const entityType = type;
+  const entityId = meta.salesOrder || meta.deliveryDocument || meta.billingDocument
+    || meta.accountingDocument || meta.businessPartner || meta.product || '';
+
+  actionsDiv.innerHTML = '';
+  if (entityId) {
+    const expandBtn = document.createElement('button');
+    expandBtn.className = 'btn';
+    expandBtn.textContent = '⊕ Expand neighbors';
+    expandBtn.onclick = () => expandNode(entityType, entityId);
+    actionsDiv.appendChild(expandBtn);
+
+    const chatBtn = document.createElement('button');
+    chatBtn.className = 'btn';
+    chatBtn.textContent = '💬 Ask about this';
+    chatBtn.onclick = () => {
+      const q = buildQuestionForNode(entityType, entityId, meta);
+      document.getElementById('chat-input').value = q;
+      document.getElementById('chat-input').focus();
+    };
+    actionsDiv.appendChild(chatBtn);
+  }
+
+  insp.classList.add('visible');
+}
+
+function buildQuestionForNode(type, id, meta) {
+  if (type === 'billing') return `Trace the full flow for billing document ${id}`;
+  if (type === 'sales_order') return `What is the complete status of sales order ${id}?`;
+  if (type === 'customer') return `Show all orders and billings for customer ${meta.businessPartnerFullName || id}`;
+  if (type === 'delivery') return `What sales order does delivery ${id} fulfil, and was it billed?`;
+  if (type === 'journal') return `Which billing document generated journal entry ${id}?`;
+  if (type === 'payment') return `What billing document does payment ${id} correspond to?`;
+  if (type === 'product') return `Which billing documents include product ${meta.productDescription || id}?`;
+  return `Tell me about ${type} ${id}`;
+}
+
+function closeInspector() {
+  document.getElementById('inspector').classList.remove('visible');
+}
+
+// ─────────────────────────────────────────────────
+//  Graph controls
+// ─────────────────────────────────────────────────
+function filterType(type) {
+  currentFilter = type;
+  document.querySelectorAll('#type-filters .btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.type === type);
+  });
+
+  if (!network) return;
+
+  const nodeIds = network.body.data.nodes.getIds();
+  const updates = nodeIds.map(id => {
+    const node = network.body.data.nodes.get(id);
+    const hidden = type !== 'all' && node._type !== type;
+    return { id, hidden };
+  });
+  network.body.data.nodes.update(updates);
+
+  const edgeIds = network.body.data.edges.getIds();
+  const edgeUpdates = edgeIds.map(id => {
+    const edge = network.body.data.edges.get(id);
+    const fromNode = network.body.data.nodes.get(edge.from);
+    const toNode = network.body.data.nodes.get(edge.to);
+    const hidden = fromNode?.hidden || toNode?.hidden;
+    return { id, hidden };
+  });
+  network.body.data.edges.update(edgeUpdates);
+}
+
+function resetGraph() {
+  filterType('all');
+  clearHighlights();
+  closeInspector();
+}
+
+function fitGraph() {
+  if (network) network.fit({ animation: { duration: 600, easingFunction: 'easeInOutQuad' } });
+}
+
+async function expandNode(type, id) {
+  setStatus(`Expanding ${type} ${id}…`);
+  try {
+    const res = await fetch(`${API_BASE}/api/graph?entity=${type}&id=${id}&depth=2`);
+    const data = await res.json();
+
+    // Merge into existing graph
+    const existingIds = new Set(network.body.data.nodes.getIds());
+    const newNodes = data.nodes.filter(n => !existingIds.has(n.id));
+    const existingEdgeSet = new Set(
+      network.body.data.edges.get().map(e => `${e.from}|${e.to}|${e.label}`)
+    );
+    const newEdges = data.edges.filter(e =>
+      !existingEdgeSet.has(`${e.from}|${e.to}|${e.label}`) &&
+      existingIds.has(e.from) || existingIds.has(e.to)
+    );
+
+    network.body.data.nodes.add(newNodes.map(n => ({
+      id: n.id, label: n.label, _type: n.type, _meta: n.metadata,
+      color: { background: n.color + '33', border: n.color,
+               highlight: { background: n.color + '66', border: n.color } },
+      font: { size: 11, color: '#2c2c2a' },
+      shape: n.shape || 'dot',
+      size: getNodeSize(n),
+      borderWidth: 1.5,
+      title: buildTooltip(n),
+    })));
+
+    setStatus(`Expanded — added ${newNodes.length} nodes`);
+  } catch(e) {
+    setStatus('Expand failed: ' + e.message, true);
+  }
+}
+
+function highlightNodes(ids) {
+  if (!network || ids.length === 0) return;
+  highlightedNodes = new Set(ids);
+  const allIds = network.body.data.nodes.getIds();
+  network.body.data.nodes.update(allIds.map(id => ({
+    id,
+    borderWidth: highlightedNodes.has(id) ? 3 : 1.5,
+    shadow: highlightedNodes.has(id) ? { enabled: true, size: 10, color: 'rgba(239,159,39,0.4)' } : { enabled: false },
+  })));
+  if (ids.length > 0) {
+    network.fit({ nodes: ids, animation: { duration: 800, easingFunction: 'easeInOutQuad' } });
+  }
+}
+
+function clearHighlights() {
+  if (!network) return;
+  highlightedNodes.clear();
+  const allIds = network.body.data.nodes.getIds();
+  network.body.data.nodes.update(allIds.map(id => ({
+    id, borderWidth: 1.5, shadow: { enabled: false }
+  })));
+}
+
+// ─────────────────────────────────────────────────
+//  Chat
+// ─────────────────────────────────────────────────
+function saveKey(val) {
+  localStorage.setItem('anthropic_key', val);
+}
+
+function loadKey() {
+  const k = localStorage.getItem('anthropic_key') || '';
+  document.getElementById('api-key').value = k;
+  return k;
+}
+
+function handleKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+}
+
+function askSuggestion(btn) {
+  document.getElementById('chat-input').value = btn.textContent;
+  document.getElementById('suggestions').style.display = 'none';
+  sendMessage();
+}
+
+function setStatus(msg, error = false) {
+  document.getElementById('status-text').textContent = msg;
+  document.getElementById('status-dot').className = 'status-dot' + (error ? ' error' : '');
+}
+
+function appendMessage(role, content) {
+  const msgs = document.getElementById('chat-messages');
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  if (typeof content === 'string') {
+    div.innerHTML = `<div class="msg-bubble">${content}</div>
+      <div class="msg-meta">${new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</div>`;
+  } else {
+    div.appendChild(content);
+    const meta = document.createElement('div');
+    meta.className = 'msg-meta';
+    meta.textContent = new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+    div.appendChild(meta);
+  }
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+  return div;
+}
+
+function showThinking() {
+  const msgs = document.getElementById('chat-messages');
+  const div = document.createElement('div');
+  div.className = 'msg assistant msg-thinking';
+  div.id = 'thinking-msg';
+  div.innerHTML = `<div class="msg-bubble">Thinking<span class="dots"><span>.</span><span>.</span><span>.</span></span></div>`;
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function removeThinking() {
+  const el = document.getElementById('thinking-msg');
+  if (el) el.remove();
+}
+
+async function executeSql(sql) {
+  try {
+    const res = await fetch(`${API_BASE}/api/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sql })
+    });
+    return await res.json();
+  } catch(e) {
+    return { error: e.message };
+  }
+}
+
+function renderResults(rows, columns) {
+  if (!rows || rows.length === 0) return '<em>No results found.</em>';
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-table-wrap';
+  const table = document.createElement('table');
+  table.className = 'msg-table';
+  // Header
+  const thead = table.createTHead();
+  const hrow = thead.insertRow();
+  columns.forEach(c => {
+    const th = document.createElement('th');
+    th.textContent = c;
+    hrow.appendChild(th);
+  });
+  // Rows (cap at 20)
+  const tbody = table.createTBody();
+  rows.slice(0, 20).forEach(row => {
+    const tr = tbody.insertRow();
+    columns.forEach(c => {
+      const td = tr.insertCell();
+      td.textContent = row[c] != null ? String(row[c]) : '—';
+    });
+  });
+  wrap.appendChild(table);
+  if (rows.length > 20) {
+    const note = document.createElement('div');
+    note.style.cssText = 'padding:4px 8px;font-size:11px;color:#888;font-style:italic;border-top:1px solid #e2e0d8';
+    note.textContent = `Showing 20 of ${rows.length} results`;
+    wrap.appendChild(note);
+  }
+  return wrap;
+}
+
+// Extract entity IDs mentioned in SQL or results for graph highlighting
+function extractEntityIds(sql, rows) {
+  const ids = [];
+  // Look for known prefixes in results
+  const idPatterns = {
+    'billing': /^9[0-9]{7}$|^9[0-9]{9}$/,
+    'so': /^7[0-9]{5}$/,
+    'delivery': /^8[0-9]{7}$/,
+    'journal': /^9400[0-9]{6}$/,
+    'customer': /^3[12][0-9]{7}$/,
+  };
+  rows.slice(0, 10).forEach(row => {
+    Object.values(row).forEach(val => {
+      if (!val) return;
+      const s = String(val);
+      for (const [type, pat] of Object.entries(idPatterns)) {
+        if (pat.test(s)) {
+          ids.push(`${type}:${s}`);
+        }
+      }
+    });
+  });
+  return [...new Set(ids)];
+}
+
+// ── LLM Chat ──────────────────────────────────────
+
+const SYSTEM_PROMPT = `You are a data analyst assistant for an SAP Order-to-Cash (O2C) business dataset.
+You ONLY answer questions about this dataset. You must REFUSE any off-topic requests (general knowledge,
+creative writing, coding help, etc.) with: "This system is designed to answer questions about the
+Order-to-Cash dataset only."
+
+The dataset covers the full O2C flow: Customer → Sales Order → Delivery → Billing Document → Journal Entry → Payment
+
+Your workflow for every data question:
+1. Understand what the user is asking about in the O2C domain.
+2. Generate a SQLite SQL query that answers it. Use only SELECT statements.
+3. Return a JSON object (and ONLY a JSON object, no markdown fences) with this exact structure:
+{
+  "is_domain_question": true,
+  "sql": "SELECT ...",
+  "sql_explanation": "One sentence: what this query does",
+  "answer_template": "Template for the natural language answer, use {RESULTS} as placeholder for data"
+}
+
+For off-topic questions return:
+{
+  "is_domain_question": false,
+  "sql": null,
+  "sql_explanation": null,
+  "answer_template": "This system is designed to answer questions about the Order-to-Cash dataset only."
+}
+
+DATABASE SCHEMA:
+{{SCHEMA}}
+
+KEY QUERY PATTERNS:
+- Full O2C flow trace: join sales_order_headers → outbound_delivery_items (referenceSdDocument) → outbound_delivery_headers → billing_document_items (referenceSdDocument = deliveryDocument) → billing_document_headers → journal_entries (referenceDocument = billingDocument) → payments (accountingDocument = bdh.accountingDocument)
+- Incomplete flows: LEFT JOINs to find NULLs (e.g. delivered but not billed = delivery with no billing_document_items match)
+- Product billing count: join billing_document_items with product_descriptions on material
+- Always use LIMIT 50 unless the user asks for all
+
+IMPORTANT SQL RULES:
+- Column names are camelCase exactly as listed in the schema
+- For product names always join product_descriptions pd ON pd.product = material AND pd.language = 'EN'
+- billingDocumentIsCancelled is stored as text 'True'/'False'
+- Dates are ISO strings like '2025-03-31T00:00:00.000Z', use LIKE '2025%' for year filtering
+- amounts are stored as TEXT — cast with CAST(totalNetAmount AS REAL) for math
+`;
+
+async function sendMessage() {
+  if (isLoading) return;
+  const input = document.getElementById('chat-input');
+  const question = input.value.trim();
+  if (!question) return;
+
+  const apiKey = document.getElementById('api-key').value.trim();
+  if (!apiKey) {
+    appendMessage('assistant', '⚠️ Please enter your Anthropic API key above.');
+    return;
+  }
+
+  input.value = '';
+  isLoading = true;
+  document.getElementById('send-btn').disabled = true;
+  document.getElementById('suggestions').style.display = 'none';
+
+  appendMessage('user', question);
+  showThinking();
+  setStatus('Querying LLM…');
+  clearHighlights();
+
+  try {
+    // Fetch schema
+    const schemaRes = await fetch(`${API_BASE}/api/schema`);
+    const { schema } = await schemaRes.json();
+    const systemPrompt = SYSTEM_PROMPT.replace('{{SCHEMA}}', schema);
+
+    // Call Anthropic API
+    const llmRes = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-20250514',
+        max_tokens: 1000,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: question }],
+      }),
+    });
+
+    if (!llmRes.ok) {
+      const err = await llmRes.json();
+      throw new Error(err.error?.message || `API error ${llmRes.status}`);
+    }
+
+    const llmData = await llmRes.json();
+    const rawText = llmData.content.map(c => c.text || '').join('');
+
+    // Parse JSON response
+    let parsed;
+    try {
+      const jsonStr = rawText.replace(/^```json\n?/, '').replace(/\n?```$/, '').trim();
+      parsed = JSON.parse(jsonStr);
+    } catch(e) {
+      // Fallback: try to extract JSON
+      const match = rawText.match(/\{[\s\S]*\}/);
+      if (match) parsed = JSON.parse(match[0]);
+      else throw new Error('Could not parse LLM response as JSON');
+    }
+
+    removeThinking();
+
+    if (!parsed.is_domain_question) {
+      appendMessage('assistant', parsed.answer_template);
+      setStatus('Ready');
+      return;
+    }
+
+    // Execute SQL
+    if (parsed.sql) {
+      setStatus('Executing query…');
+      const queryResult = await executeSql(parsed.sql);
+
+      // Build rich response
+      const bubble = document.createElement('div');
+      bubble.className = 'msg-bubble';
+
+      if (queryResult.error) {
+        bubble.innerHTML = `<strong>Query failed:</strong> ${queryResult.error}<br><em>SQL:</em>`;
+      } else {
+        // Answer template
+        let answer = parsed.answer_template || 'Here are the results:';
+        answer = answer.replace('{RESULTS}', `<strong>${queryResult.count} result(s)</strong>`);
+        bubble.innerHTML = `${answer}`;
+
+        // Table
+        if (queryResult.rows && queryResult.rows.length > 0) {
+          const table = renderResults(queryResult.rows, queryResult.columns);
+          bubble.appendChild(typeof table === 'string'
+            ? Object.assign(document.createElement('div'), { innerHTML: table, style: 'margin-top:8px' })
+            : Object.assign(table, { style: Object.assign(table.style, { marginTop: '8px' }) })
+          );
+
+          // Highlight nodes
+          const nodeIds = extractEntityIds(parsed.sql, queryResult.rows);
+          if (nodeIds.length > 0) {
+            const hl = document.createElement('div');
+            hl.style.cssText = 'margin-top:8px;font-size:11px;color:#854f0b';
+            hl.innerHTML = `<span class="highlight-badge">⬡ ${nodeIds.length} nodes highlighted in graph</span>`;
+            bubble.appendChild(hl);
+            setTimeout(() => highlightNodes(nodeIds), 300);
+          }
+        } else {
+          bubble.innerHTML += '<br><em style="color:#888">No matching records found.</em>';
+        }
+      }
+
+      // SQL toggle
+      const sqlToggle = document.createElement('div');
+      sqlToggle.style.cssText = 'margin-top:8px;font-size:11px;color:#888;cursor:pointer;user-select:none';
+      sqlToggle.textContent = '▶ Show SQL query';
+      const sqlBlock = document.createElement('pre');
+      sqlBlock.className = 'msg-sql';
+      sqlBlock.style.display = 'none';
+      sqlBlock.textContent = parsed.sql;
+      sqlToggle.onclick = () => {
+        const visible = sqlBlock.style.display !== 'none';
+        sqlBlock.style.display = visible ? 'none' : 'block';
+        sqlToggle.textContent = (visible ? '▶' : '▼') + ' ' + (visible ? 'Show' : 'Hide') + ' SQL query';
+      };
+      bubble.appendChild(sqlToggle);
+      bubble.appendChild(sqlBlock);
+
+      appendMessage('assistant', bubble);
+      setStatus(`Query returned ${queryResult.count || 0} rows`);
+    } else {
+      appendMessage('assistant', parsed.answer_template);
+      setStatus('Ready');
+    }
+
+  } catch(e) {
+    removeThinking();
+    appendMessage('assistant', `⚠️ Error: ${e.message}`);
+    setStatus('Error: ' + e.message, true);
+  } finally {
+    isLoading = false;
+    document.getElementById('send-btn').disabled = false;
+  }
+}
+
+// ─────────────────────────────────────────────────
+//  Boot
+// ─────────────────────────────────────────────────
+window.addEventListener('DOMContentLoaded', () => {
+  loadKey();
+  initGraph();
+});
+</script>
+</body>
+</html>
