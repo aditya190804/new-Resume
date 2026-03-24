@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""
+SAP Order-to-Cash Context Graph — Backend Server
+Pure stdlib: http.server + sqlite3, no external dependencies.
+"""
+
+import http.server
+import json
+import sqlite3
+import os
+import urllib.parse
+from pathlib import Path
+
+DB_PATH = Path(__file__).parent.parent / "o2c.db"
+FRONTEND_DIR = Path(__file__).parent.parent / "frontend"
+
+# ─────────────────────────────────────────
+#  Database helpers
+# ─────────────────────────────────────────
+
+def get_conn():
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+def rows_to_list(rows):
+    return [dict(r) for r in rows]
+
+
+# ─────────────────────────────────────────
+#  Graph construction
+# ─────────────────────────────────────────
+
+# Node type → color (matching vis.js color ids in frontend)
+NODE_COLORS = {
+    "customer":  "#3B8BD4",  # blue
+    "sales_order": "#1D9E75",  # teal
+    "delivery":  "#EF9F27",  # amber
+    "billing":   "#D85A30",  # coral
+    "journal":   "#7F77DD",  # purple
+    "payment":   "#639922",  # green
+    "product":   "#888780",  # gray
+    "plant":     "#B4B2A9",  # light gray
+}
+
+NODE_SHAPES = {
+    "customer": "ellipse",
+    "sales_order": "box",
+    "delivery": "diamond",
+    "billing": "triangle",
+    "journal": "star",
+    "payment": "hexagon",
+    "product": "dot",
+    "plant": "square",
+}
+
+
+def build_graph(conn, focus_entity=None, focus_id=None, depth=1):
+    """
+    Build nodes + edges for the graph.
+    If focus_entity/focus_id given, return only that entity and its neighbors up to `depth`.
+    Otherwise return a summary graph (all top-level entities).
+    """
+    cur = conn.cursor()
+    nodes = {}
+    edges = []
+    edge_set = set()
+
+    def add_node(nid, label, ntype, metadata=None):
+        if nid not in nodes:
+            nodes[nid] = {
+                "id": nid,
+                "label": label,
+                "type": ntype,
+                "color": NODE_COLORS.get(ntype, "#aaa"),
+                "shape": NODE_SHAPES.get(ntype, "dot"),
+                "metadata": metadata or {},
+            }
+
+    def add_edge(src, dst, label, etype):
+        key = (src, dst, etype)
+        if key not in edge_set:
+            edge_set.add(key)
+            edges.append({"from": src, "to": dst, "label": label, "type": etype})
+
+    # ── Customers ──────────────────────────────────────
+    customers = rows_to_list(cur.execute(
+        "SELECT businessPartner, businessPartnerFullName, businessPartnerIsBlocked FROM business_partners"
+    ).fetchall())
+    for c in customers:
+        cid = f"customer:{c['businessPartner']}"
+        add_node(cid, c['businessPartnerFullName'] or c['businessPartner'],
+                 "customer", c)
+
+    # ── Sales Orders ───────────────────────────────────
+    orders = rows_to_list(cur.execute(
+        "SELECT salesOrder, soldToParty, totalNetAmount, creationDate, "
+        "overallDeliveryStatus, overallOrdReltdBillgStatus FROM sales_order_headers"
+    ).fetchall())
+    for o in orders:
+        oid = f"so:{o['salesOrder']}"
+        add_node(oid, f"SO {o['salesOrder']}", "sales_order", o)
+        # Customer → SO
+        cid = f"customer:{o['soldToParty']}"
+        if cid in nodes:
+            add_edge(cid, oid, "placed", "customer_order")
+
+    # ── Deliveries ─────────────────────────────────────
+    deliveries = rows_to_list(cur.execute(
+        "SELECT deliveryDocument, shippingPoint, overallGoodsMovementStatus, "
+        "overallPickingStatus, creationDate FROM outbound_delivery_headers"
+    ).fetchall())
+    for d in deliveries:
+        did = f"delivery:{d['deliveryDocument']}"
+        add_node(did, f"DEL {d['deliveryDocument']}", "delivery", d)
+
+    # SO → Delivery via delivery items
+    links = rows_to_list(cur.execute(
+        "SELECT DISTINCT referenceSdDocument, deliveryDocument FROM outbound_delivery_items"
+    ).fetchall())
+    for lk in links:
+        oid = f"so:{lk['referenceSdDocument']}"
+        did = f"delivery:{lk['deliveryDocument']}"
+        if oid in nodes and did in nodes:
+            add_edge(oid, did, "fulfilled by", "order_delivery")
+
+    # ── Billing Documents ──────────────────────────────
+    billings = rows_to_list(cur.execute(
+        "SELECT billingDocument, billingDocumentType, soldToParty, totalNetAmount, "
+        "billingDocumentIsCancelled, accountingDocument, creationDate FROM billing_document_headers"
+    ).fetchall())
+    for b in billings:
+        bid = f"billing:{b['billingDocument']}"
+        label = f"BILL {b['billingDocument']}"
+        if b['billingDocumentIsCancelled'] == 'True':
+            label += " ✗"
+        add_node(bid, label, "billing", b)
+
+    # Delivery → Billing via billing items
+    blinks = rows_to_list(cur.execute(
+        "SELECT DISTINCT billingDocument, referenceSdDocument FROM billing_document_items"
+    ).fetchall())
+    for bl in blinks:
+        did = f"delivery:{bl['referenceSdDocument']}"
+        bid = f"billing:{bl['billingDocument']}"
+        if did in nodes and bid in nodes:
+            add_edge(did, bid, "billed as", "delivery_billing")
+
+    # ── Journal Entries ────────────────────────────────
+    journals = rows_to_list(cur.execute(
+        "SELECT DISTINCT accountingDocument, referenceDocument, postingDate, "
+        "amountInCompanyCodeCurrency, companyCodeCurrency, customer "
+        "FROM journal_entries WHERE accountingDocumentType = 'RV'"
+    ).fetchall())
+    for j in journals:
+        jid = f"journal:{j['accountingDocument']}"
+        add_node(jid, f"JE {j['accountingDocument']}", "journal", j)
+        # Billing → Journal
+        bid = f"billing:{j['referenceDocument']}"
+        if bid in nodes:
+            add_edge(bid, jid, "posted to", "billing_journal")
+
+    # ── Payments ───────────────────────────────────────
+    pay_rows = rows_to_list(cur.execute(
+        "SELECT DISTINCT clearingAccountingDocument, accountingDocument, customer, "
+        "amountInCompanyCodeCurrency, companyCodeCurrency, clearingDate "
+        "FROM payments WHERE financialAccountType = 'D'"
+    ).fetchall())
+    # Group by clearingAccountingDocument (one payment node per clearing doc)
+    pay_map = {}
+    for p in pay_rows:
+        cad = p['clearingAccountingDocument']
+        if cad not in pay_map:
+            pay_map[cad] = p
+    for cad, p in pay_map.items():
+        pid = f"payment:{cad}"
+        add_node(pid, f"PAY {cad}", "payment", p)
+        # Journal → Payment (clearing link)
+        jid = f"journal:{p['accountingDocument']}"
+        if jid in nodes:
+            add_edge(jid, pid, "cleared by", "journal_payment")
+
+    # ── Products (sampled — too many for full graph) ───
+    products = rows_to_list(cur.execute(
+        "SELECT p.product, pd.productDescription, p.productType "
+        "FROM products p LEFT JOIN product_descriptions pd "
+        "ON pd.product = p.product AND pd.language = 'EN' LIMIT 30"
+    ).fetchall())
+    for pr in products:
+        prid = f"product:{pr['product']}"
+        label = pr['productDescription'] or pr['product']
+        if len(label) > 20:
+            label = label[:18] + "…"
+        add_node(prid, label, "product", pr)
+
+    # SO Item → Product
+    so_products = rows_to_list(cur.execute(
+        "SELECT DISTINCT salesOrder, material FROM sales_order_items"
+    ).fetchall())
+    for sp in so_products:
+        oid = f"so:{sp['salesOrder']}"
+        prid = f"product:{sp['material']}"
+        if oid in nodes and prid in nodes:
+            add_edge(oid, prid, "contains", "order_product")
+
+    # ── Filter to focus entity if requested ────────────
+    if focus_entity and focus_id:
+        focus_nid = f"{focus_entity}:{focus_id}"
+        if focus_nid in nodes:
+            # BFS up to depth
+            visible = {focus_nid}
+            frontier = {focus_nid}
+            for _ in range(depth):
+                next_frontier = set()
+                for e in edges:
+                    if e['from'] in frontier and e['to'] not in visible:
+                        visible.add(e['to'])
+                        next_frontier.add(e['to'])
+                    if e['to'] in frontier and e['from'] not in visible:
+                        visible.add(e['from'])
+                        next_frontier.add(e['from'])
+                frontier = next_frontier
+            nodes = {k: v for k, v in nodes.items() if k in visible}
+            edges = [e for e in edges if e['from'] in visible and e['to'] in visible]
+
+    return list(nodes.values()), edges
+
+
+# ─────────────────────────────────────────
+#  Schema description for LLM
+# ─────────────────────────────────────────
+
+SCHEMA_DESCRIPTION = """
+Available SQLite tables and their key columns:
+
+1. sales_order_headers — SAP sales orders
+   Columns: salesOrder (PK), soldToParty (customer ID), totalNetAmount, creationDate,
+            overallDeliveryStatus (A=not started, B=partial, C=complete),
+            overallOrdReltdBillgStatus (A=not billed, B=partial, C=fully billed),
+            salesOrderType, transactionCurrency, requestedDeliveryDate
+
+2. sales_order_items — Line items within sales orders
+   Columns: salesOrder, salesOrderItem, material (product ID), requestedQuantity,
+            netAmount, materialGroup, productionPlant, storageLocation
+
+3. outbound_delivery_headers — Shipment/delivery documents
+   Columns: deliveryDocument (PK), shippingPoint, overallGoodsMovementStatus,
+            overallPickingStatus, creationDate
+
+4. outbound_delivery_items — Line items within deliveries
+   Columns: deliveryDocument, deliveryDocumentItem, referenceSdDocument (= salesOrder),
+            referenceSdDocumentItem, plant, actualDeliveryQuantity, storageLocation
+
+5. billing_document_headers — Invoices/billing documents
+   Columns: billingDocument (PK), billingDocumentType, soldToParty, totalNetAmount,
+            billingDocumentIsCancelled, accountingDocument, creationDate, fiscalYear
+
+6. billing_document_items — Line items on billing documents
+   Columns: billingDocument, billingDocumentItem, material, billingQuantity,
+            netAmount, referenceSdDocument (= deliveryDocument), referenceSdDocumentItem
+
+7. billing_document_cancellations — Cancelled billing docs (same schema as headers)
+   Columns: billingDocument, billingDocumentIsCancelled, totalNetAmount, soldToParty
+
+8. journal_entries — Accounting journal entries (accounts receivable)
+   Columns: accountingDocument, accountingDocumentItem, referenceDocument (= billingDocument),
+            glAccount, customer, amountInTransactionCurrency, postingDate,
+            clearingDate, clearingAccountingDocument, accountingDocumentType
+
+9. payments — Payment/clearing records
+   Columns: accountingDocument, clearingAccountingDocument, customer, clearingDate,
+            amountInTransactionCurrency, transactionCurrency, postingDate,
+            salesDocument, invoiceReference
+
+10. business_partners — Customers/business partners
+    Columns: businessPartner (PK, = soldToParty in orders), businessPartnerFullName,
+             businessPartnerName, businessPartnerIsBlocked, creationDate
+
+11. products — Product master data
+    Columns: product (PK, = material in items), productType, grossWeight, weightUnit,
+             baseUnit, division, productGroup
+
+12. product_descriptions — Human-readable product names
+    Columns: product, language, productDescription
+    (Join on product AND language = 'EN' for English names)
+
+13. plants — Plant/warehouse locations
+    Columns: plant (PK), plantName (may vary), country, region
+
+KEY RELATIONSHIPS (how to join tables):
+- Sales Order → Delivery: JOIN outbound_delivery_items odi ON odi.referenceSdDocument = salesOrder
+- Delivery → Billing:     JOIN billing_document_items bdi ON bdi.referenceSdDocument = deliveryDocument
+- Billing → Journal Entry: JOIN journal_entries je ON je.referenceDocument = billingDocument
+                            OR je.accountingDocument = bdh.accountingDocument
+- Billing → Payment:      JOIN payments p ON p.accountingDocument = bdh.accountingDocument
+- Order/Billing → Customer: JOIN business_partners bp ON bp.businessPartner = soldToParty
+- Items → Product names:  JOIN product_descriptions pd ON pd.product = material AND pd.language = 'EN'
+
+FLOW: Customer → Sales Order → Delivery → Billing Document → Journal Entry → Payment
+"""
+
+
+def get_schema():
+    return SCHEMA_DESCRIPTION
+
+
+# ─────────────────────────────────────────
+#  HTTP Handler
+# ─────────────────────────────────────────
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
+
+    def log_message(self, fmt, *args):
+        print(f"[{self.client_address[0]}] {fmt % args}")
+
+    def send_json(self, data, status=200):
+        body = json.dumps(data, default=str).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_error_json(self, msg, status=400):
+        self.send_json({"error": msg}, status)
+
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        params = dict(urllib.parse.parse_qsl(parsed.query))
+
+        if path == "/api/graph":
+            conn = get_conn()
+            try:
+                fe = params.get("entity")
+                fid = params.get("id")
+                depth = int(params.get("depth", 1))
+                nodes, edges = build_graph(conn, fe, fid, depth)
+                self.send_json({"nodes": nodes, "edges": edges})
+            except Exception as e:
+                self.send_error_json(str(e), 500)
+            finally:
+                conn.close()
+
+        elif path == "/api/schema":
+            self.send_json({"schema": get_schema()})
+
+        elif path == "/api/query":
+            # Execute raw SQL (for LLM-generated queries)
+            sql = params.get("sql", "")
+            if not sql:
+                self.send_error_json("Missing sql param")
+                return
+            # Safety: only SELECT allowed
+            sql_clean = sql.strip().upper()
+            if not sql_clean.startswith("SELECT") and not sql_clean.startswith("WITH"):
+                self.send_error_json("Only SELECT queries are allowed")
+                return
+            conn = get_conn()
+            try:
+                cur = conn.cursor()
+                cur.execute(sql)
+                rows = rows_to_list(cur.fetchall())
+                cols = [d[0] for d in cur.description] if cur.description else []
+                self.send_json({"rows": rows, "columns": cols, "count": len(rows)})
+            except Exception as e:
+                self.send_error_json(f"SQL error: {e}", 400)
+            finally:
+                conn.close()
+
+        else:
+            super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/query":
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length) or "{}")
+            sql = body.get("sql", "")
+            if not sql:
+                self.send_error_json("Missing sql field")
+                return
+            sql_clean = sql.strip().upper()
+            if not sql_clean.startswith("SELECT") and not sql_clean.startswith("WITH"):
+                self.send_error_json("Only SELECT queries are allowed")
+                return
+            conn = get_conn()
+            try:
+                cur = conn.cursor()
+                cur.execute(sql)
+                rows = rows_to_list(cur.fetchall())
+                cols = [d[0] for d in cur.description] if cur.description else []
+                self.send_json({"rows": rows, "columns": cols, "count": len(rows)})
+            except Exception as e:
+                self.send_error_json(f"SQL error: {e}", 400)
+            finally:
+                conn.close()
+        else:
+            self.send_error_json("Not found", 404)
+
+
+if __name__ == "__main__":
+    import sys
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    print(f"Starting O2C Graph server on http://localhost:{port}")
+    print(f"  DB: {DB_PATH}")
+    print(f"  Frontend: {FRONTEND_DIR}")
+    server = http.server.HTTPServer(("0.0.0.0", port), Handler)
+    server.serve_forever()
